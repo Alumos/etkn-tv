@@ -26,6 +26,16 @@ public final class DiscoveryActivity extends TvActivity {
     private final Map<String,LinearLayout> cloudAreas=new LinkedHashMap<>();
     private final Map<String,Button> cloudSourceButtons=new LinkedHashMap<>();
     private final Map<String,Integer> cloudCounts=new HashMap<>();
+    private final List<CloudResources.Resource> ptAllRows=new ArrayList<>();
+    private String ptSiteFilter="",ptResFilter="",ptSortMode="recommended",ptDisabledReason="";
+    private boolean ptFreeOnly,ptCompleteOnly,ptShowRejected;
+    private int ptPageLimit=20;
+    private LinearLayout ptListContainer;
+    private TextView ptCounterView;
+    private JSONObject ptCurrentItem;
+    private Integer ptCurrentSeason;
+    private String ptCurrentType="movie";
+    private static final String[][] PT_SORTS={{"综合推荐","recommended"},{"做种最多","seeders"},{"体积最小","size_asc"},{"体积最大","size_desc"},{"免费优先","free"}};
     private LinearLayout browseView;
     private View browseFocus;
     private HorizontalScrollView menu;
@@ -346,7 +356,7 @@ public final class DiscoveryActivity extends TvActivity {
         detailTagline=text("",15,ACCENT);detailTagline.setTypeface(null,Typeface.BOLD);detailTagline.setMaxLines(1);detailTagline.setEllipsize(android.text.TextUtils.TruncateAt.END);detailTagline.setVisibility(View.GONE);copy.addView(detailTagline);updateDetailTagline();
         LinearLayout actions=row();
         actions.addView(button(series?"订阅剧集":subscribeLabel(item,statusSource,null),series?this::chooseSubscriptionSeasons:this::subscribe));
-        actions.addView(button("搜索云资源",this::enterCloud));
+        actions.addView(button("资源搜索",this::enterCloud));
         if(item.optBoolean("in_library")&&!item.optString("media_item_id").isEmpty())actions.addView(button("在片库中观看",()->openLibrary(item)));
         copy.addView(actions);
         detailOverview=text("",12,TEXT);updateDetailOverview();
@@ -638,7 +648,7 @@ public final class DiscoveryActivity extends TvActivity {
         });
     }
 
-    // ---------- 云资源搜索 ----------
+    // ---------- 资源搜索 ----------
     private void showCloud(){
         int request=++revision;
         final JSONObject item=selected;final Integer wantedSeason=season;
@@ -647,35 +657,63 @@ public final class DiscoveryActivity extends TvActivity {
         content.setPadding(0,0,0,0);content.setBackground(null);screenScroll.setPadding(dp(32),dp(24),dp(32),dp(40));screenScroll.setClipToPadding(true);screenScroll.scrollTo(0,0);
         content.addView(text(EtknApi.title(item)+(wantedSeason==null?"":" · 第 "+wantedSeason+" 季"),24,TEXT));
         LinearLayout sources=row();cloudAreas.clear();cloudCounts.clear();cloudSourceButtons.clear();
-        for(String provider:new String[]{"all","shared_pool","re0","channel"}){Button choice=button(cloudSourceLabel(provider),()->{cloudSource=provider;updateCloudSources();});cloudSourceButtons.put(provider,choice);sources.addView(choice);}content.addView(sources);
+        ptAllRows.clear();ptSiteFilter="";ptResFilter="";ptSortMode="recommended";ptDisabledReason="";
+        ptFreeOnly=false;ptCompleteOnly=false;ptShowRejected=false;ptPageLimit=20;ptListContainer=null;ptCounterView=null;
+        for(String provider:new String[]{"all","shared_pool","re0","channel","pt"}){Button choice=button(cloudSourceLabel(provider),()->{cloudSource=provider;updateCloudSources();});cloudSourceButtons.put(provider,choice);sources.addView(choice);}content.addView(sources);
         cloudResults=column();content.addView(cloudResults);
-        status.setText("正在搜索共享池、re0 和频道…");
+        status.setText("正在搜索共享池、re0、频道和 PT…");
         String tmdb=EtknApi.encode(item.optString("id")),title=EtknApi.encode(EtknApi.title(item)),type=mediaTypeOf(item,kind);
-        String[] providers={"shared_pool","re0","channel"};
+        ptCurrentItem=item;ptCurrentSeason=wantedSeason;ptCurrentType=type;
+        String[] providers={"shared_pool","re0","channel","pt"};
         String[] paths={
             "/api/tv/discover/shared-resources?tmdb_id="+tmdb+"&item_type="+(wantedSeason==null?type:"season")+"&q="+title+"&limit=100",
             "/api/tv/discover/re0-resources?tmdb_id="+tmdb+"&media_type="+type+"&require_complete=false"+(wantedSeason==null?"":"&season="+wantedSeason),
-            "/api/tv/discover/channel-resources?tmdb_id="+tmdb+"&media_type="+type+"&q="+title+"&year="+EtknApi.encode(yearOf(item))+(wantedSeason==null?"":"&season_number="+wantedSeason)};
-        int[] pending={3};
+            "/api/tv/discover/channel-resources?tmdb_id="+tmdb+"&media_type="+type+"&q="+title+"&year="+EtknApi.encode(yearOf(item))+(wantedSeason==null?"":"&season_number="+wantedSeason),
+            "/api/tv/discover/pt-resources?tmdb_id="+tmdb+"&media_type="+type+"&q="+title+"&year="+EtknApi.encode(yearOf(item))+(wantedSeason==null?"":"&season="+wantedSeason)};
+        int[] pending={providers.length};
         for(int i=0;i<providers.length;i++){
             final String provider=providers[i],path=paths[i];
             LinearLayout area=column();cloudResults.addView(area);cloudAreas.put(provider,area);
             LinearLayout head=row();head.setGravity(Gravity.CENTER_VERTICAL);
-            head.addView(text(provider.equals("shared_pool")?"共享池":provider.equals("re0")?"re0":"频道",17,ACCENT));
+            head.addView(text(cloudSourceLabel(provider),17,ACCENT));
             TextView sourceStatus=text("搜索中…",12,MUTED);
             LinearLayout.LayoutParams statusBounds=new LinearLayout.LayoutParams(-2,-2);statusBounds.leftMargin=dp(12);
             head.addView(sourceStatus,statusBounds);
             area.addView(head);
+            if(provider.equals("pt")){
+                ptCounterView=sourceStatus;
+                ptListContainer=column();
+                area.addView(ptListContainer);
+            }
             final LinearLayout target=area;final TextView counter=sourceStatus;
             IO.execute(()->{
                 try{
-                    List<CloudResources.Resource> rows=CloudResources.parse(provider,api.get(path),wantedSeason);
+                    JSONObject payload=api.get(path);
+                    if(provider.equals("pt")&&payload.has("enabled")&&!payload.optBoolean("enabled",true)){
+                        final String reason=payload.optString("reason","未启用内置 PT");
+                        runOnUiThread(()->{
+                            if(isFinishing()||isDestroyed()||request!=revision)return;
+                            ptDisabledReason=reason;
+                            counter.setText(reason);
+                            cloudCounts.put("pt",0);updateCloudSources();
+                            if(--pending[0]==0)status.setText("搜索完成，选择资源版本并确认获取。");
+                        });
+                        return;
+                    }
+                    List<CloudResources.Resource> rows=CloudResources.parse(provider,payload,wantedSeason);
                     runOnUiThread(()->{
                         if(isFinishing()||isDestroyed()||request!=revision)return;
-                        counter.setText(rows.isEmpty()?"暂无匹配资源":rows.size()+" 个版本");
-                        if(provider.equals("shared_pool")&&type.equals("tv"))sharedSeasonCards(target,rows,item,wantedSeason,type);
-                        else for(CloudResources.Resource row:rows)resourceCard(target,row,item,wantedSeason,type);
-                        cloudCounts.put(provider,rows.size());updateCloudSources();
+                        if(provider.equals("pt")){
+                            ptAllRows.clear();ptAllRows.addAll(rows);
+                            int passedCount=0;for(CloudResources.Resource r:rows)if(CloudResources.ptPassed(r))passedCount++;
+                            cloudCounts.put("pt",passedCount);
+                            updateCloudSources();
+                        }else{
+                            counter.setText(rows.isEmpty()?"暂无匹配资源":rows.size()+" 个版本");
+                            if(provider.equals("shared_pool")&&type.equals("tv"))sharedSeasonCards(target,rows,item,wantedSeason,type);
+                            else for(CloudResources.Resource row:rows)resourceCard(target,row,item,wantedSeason,type);
+                            cloudCounts.put(provider,rows.size());updateCloudSources();
+                        }
                         if(--pending[0]==0)status.setText("搜索完成，选择资源版本并确认获取。");
                     });
                 }catch(Exception error){
@@ -689,11 +727,171 @@ public final class DiscoveryActivity extends TvActivity {
         }
         updateCloudSources();cloudSourceButtons.get(cloudSource).requestFocus();
     }
-    private String cloudSourceLabel(String source){return source.equals("all")?"全部":source.equals("shared_pool")?"共享池":source.equals("re0")?"re0":"频道";}
+    private String cloudSourceLabel(String source){return source.equals("all")?"全部":source.equals("shared_pool")?"共享池":source.equals("re0")?"re0":source.equals("pt")?"PT":"频道";}
     private void updateCloudSources(){
         int total=0;for(int count:cloudCounts.values())total+=count;
         for(Map.Entry<String,Button> entry:cloudSourceButtons.entrySet()){String source=entry.getKey();entry.getValue().setText((cloudSource.equals(source)?"✓ ":"")+cloudSourceLabel(source)+" "+(source.equals("all")?total:cloudCounts.getOrDefault(source,0)));}
         for(Map.Entry<String,LinearLayout> entry:cloudAreas.entrySet())entry.getValue().setVisibility(cloudSource.equals("all")||cloudSource.equals(entry.getKey())?View.VISIBLE:View.GONE);
+        if(ptListContainer!=null&&(!ptAllRows.isEmpty()||!ptDisabledReason.isEmpty()))renderPTSection();
+    }
+    private String ptSortLabel(){
+        for(String[] entry:PT_SORTS)if(entry[1].equals(ptSortMode))return entry[0];
+        return PT_SORTS[0][0];
+    }
+    private void renderPTSection(){
+        if(ptListContainer==null)return;
+        ptListContainer.removeAllViews();
+        if(!ptDisabledReason.isEmpty()&&ptAllRows.isEmpty()){
+            if(ptCounterView!=null)ptCounterView.setText(ptDisabledReason);
+            return;
+        }
+        int totalPassed=0,totalRejected=0,freeCount=0,completeCount=0,count4k=0,count1080=0;
+        for(CloudResources.Resource r:ptAllRows){
+            boolean passed=CloudResources.ptPassed(r);
+            if(passed)totalPassed++;else totalRejected++;
+            if(ptShowRejected||passed){
+                if(CloudResources.ptIsFree(r))freeCount++;
+                if(CloudResources.ptIsCompleteSeason(r))completeCount++;
+                String bucket=CloudResources.ptResolutionBucket(r);
+                if("4K".equals(bucket))count4k++;else if("1080p".equals(bucket))count1080++;
+            }
+        }
+        if(ptAllRows.isEmpty()){
+            if(ptCounterView!=null)ptCounterView.setText("暂无匹配种子");
+            return;
+        }
+        if(cloudSource.equals("pt")){
+            // TV 端专属 PT 遥控快捷筛选排序栏（单行横向滚动，免键盘输入）
+            HorizontalScrollView barScroll=new HorizontalScrollView(this);barScroll.setHorizontalScrollBarEnabled(false);barScroll.setClipToPadding(false);
+            LinearLayout bar=row();bar.setPadding(0,dp(6),0,dp(4));
+            if(count4k>0&&count1080>0){
+                String resLabel=ptResFilter.isEmpty()?"画质：全部":"✓ 画质："+ptResFilter;
+                Button resBtn=button(resLabel,()->{
+                    ptResFilter=ptResFilter.isEmpty()?"4K":(ptResFilter.equals("4K")?"1080p":"");
+                    ptPageLimit=20;renderPTSection();
+                });
+                bar.addView(resBtn);
+            }
+            if(freeCount>0||ptFreeOnly){
+                Button freeBtn=button((ptFreeOnly?"✓ ":"")+"仅免费 ("+freeCount+")",()->{ptFreeOnly=!ptFreeOnly;ptPageLimit=20;renderPTSection();});
+                bar.addView(freeBtn);
+            }
+            if("tv".equals(ptCurrentType)&&(completeCount>0||ptCompleteOnly)){
+                Button completeBtn=button((ptCompleteOnly?"✓ ":"")+"仅完结季 ("+completeCount+")",()->{ptCompleteOnly=!ptCompleteOnly;ptPageLimit=20;renderPTSection();});
+                bar.addView(completeBtn);
+            }
+            Button sortBtn=button("排序："+ptSortLabel(),this::choosePTSort);
+            bar.addView(sortBtn);
+            Map<String,Integer> siteCounts=CloudResources.ptSiteCounts(ptAllRows,ptShowRejected);
+            if(siteCounts.size()>1||!ptSiteFilter.isEmpty()){
+                String siteLabel=ptSiteFilter.isEmpty()?"站点：全部 ("+siteCounts.size()+")":"✓ 站点："+CloudResources.ptSiteName(ptAllRows,ptSiteFilter);
+                Button siteBtn=button(siteLabel,()->choosePTSite(siteCounts));
+                bar.addView(siteBtn);
+            }
+            if(totalRejected>0){
+                Button rejBtn=button((ptShowRejected?"✓ ":"")+"含被过滤 ("+totalRejected+")",()->{ptShowRejected=!ptShowRejected;ptPageLimit=20;renderPTSection();});
+                bar.addView(rejBtn);
+            }
+            barScroll.addView(bar);
+            ptListContainer.addView(barScroll,new LinearLayout.LayoutParams(-1,-2));
+
+            List<CloudResources.Resource> filtered=CloudResources.sortPT(
+                CloudResources.filterPT(ptAllRows,ptSiteFilter,ptResFilter,ptFreeOnly,ptCompleteOnly,ptShowRejected),
+                ptSortMode);
+            if(ptCounterView!=null){
+                ptCounterView.setText(filtered.size()+" 条匹配"+(totalRejected>0?"（规则过滤 "+totalRejected+" 条）":""));
+            }
+            if(filtered.isEmpty()){
+                ptListContainer.addView(text("当前筛选条件下暂无匹配种子，可重置筛选或开启「含被过滤」。",13,MUTED));
+                Button reset=button("重置 PT 筛选",()->{ptSiteFilter="";ptResFilter="";ptFreeOnly=false;ptCompleteOnly=false;ptPageLimit=20;renderPTSection();});
+                LinearLayout.LayoutParams rb=new LinearLayout.LayoutParams(-2,-2);rb.topMargin=dp(8);
+                ptListContainer.addView(reset,rb);
+                return;
+            }
+            int shown=Math.min(filtered.size(),ptPageLimit);
+            for(int i=0;i<shown;i++)ptResourceCard(ptListContainer,filtered.get(i),ptCurrentItem,ptCurrentSeason,ptCurrentType);
+            if(filtered.size()>shown){
+                Button more=button("加载更多 PT 种子（剩余 "+(filtered.size()-shown)+" 条）",()->{ptPageLimit+=20;renderPTSection();});
+                LinearLayout.LayoutParams mb=new LinearLayout.LayoutParams(-2,-2);mb.topMargin=dp(10);
+                ptListContainer.addView(more,mb);
+            }
+            return;
+        }
+        // 「全部」视图下只预览前 6 条最佳推荐种子，避免长列表淹没遥控器浏览
+        List<CloudResources.Resource> recommended=CloudResources.sortPT(CloudResources.filterPT(ptAllRows,"","",false,false,false),"recommended");
+        if(ptCounterView!=null){
+            ptCounterView.setText(totalPassed+" 条推荐"+(totalRejected>0?" · 过滤 "+totalRejected+" 条":""));
+        }
+        if(recommended.isEmpty()){
+            ptListContainer.addView(text("暂无通过筛选规则的推荐种子"+(totalRejected>0?"（有 "+totalRejected+" 条被规则过滤，可切到 PT 标签查看）":""),13,MUTED));
+            if(totalRejected>0){
+                Button jump=button("进入 PT 专区查看被过滤种子 →",()->{ptShowRejected=true;cloudSource="pt";updateCloudSources();if(cloudSourceButtons.get("pt")!=null)cloudSourceButtons.get("pt").requestFocus();});
+                LinearLayout.LayoutParams jb=new LinearLayout.LayoutParams(-2,-2);jb.topMargin=dp(8);
+                ptListContainer.addView(jump,jb);
+            }
+            return;
+        }
+        int previewLimit=Math.min(6,recommended.size());
+        for(int i=0;i<previewLimit;i++)ptResourceCard(ptListContainer,recommended.get(i),ptCurrentItem,ptCurrentSeason,ptCurrentType);
+        if(recommended.size()>previewLimit||totalRejected>0||CloudResources.ptSiteCounts(ptAllRows,false).size()>1){
+            Button jump=button("进入 PT 专区查看全部 "+recommended.size()+" 条并筛选 →",()->{cloudSource="pt";updateCloudSources();if(cloudSourceButtons.get("pt")!=null)cloudSourceButtons.get("pt").requestFocus();});
+            LinearLayout.LayoutParams jb=new LinearLayout.LayoutParams(-2,-2);jb.topMargin=dp(10);
+            ptListContainer.addView(jump,jb);
+        }
+    }
+    private void choosePTSort(){
+        String[] labels=new String[PT_SORTS.length];int current=0;
+        for(int i=0;i<PT_SORTS.length;i++){labels[i]=PT_SORTS[i][0];if(PT_SORTS[i][1].equals(ptSortMode))current=i;}
+        new AlertDialog.Builder(this).setTitle("PT 排序方式").setSingleChoiceItems(labels,current,(dialog,which)->{dialog.dismiss();ptSortMode=PT_SORTS[which][1];ptPageLimit=20;renderPTSection();}).setNegativeButton("取消",null).show();
+    }
+    private void choosePTSite(Map<String,Integer> siteCounts){
+        final List<String> keys=new ArrayList<>(),labels=new ArrayList<>();
+        keys.add("");labels.add("全部站点 ("+ptAllRows.size()+")");
+        for(Map.Entry<String,Integer> entry:siteCounts.entrySet()){
+            keys.add(entry.getKey());
+            labels.add(CloudResources.ptSiteName(ptAllRows,entry.getKey())+" ("+entry.getValue()+")");
+        }
+        int current=Math.max(0,keys.indexOf(ptSiteFilter));
+        new AlertDialog.Builder(this).setTitle("筛选 PT 站点").setSingleChoiceItems(labels.toArray(new String[0]),current,(dialog,which)->{dialog.dismiss();ptSiteFilter=keys.get(which);ptPageLimit=20;renderPTSection();}).setNegativeButton("取消",null).show();
+    }
+    private void ptResourceCard(LinearLayout area,CloudResources.Resource row,JSONObject item,Integer wantedSeason,String type){
+        LinearLayout card=column();card.setFocusable(true);card.setClickable(true);card.setBackground(focusBackground());
+        card.setPadding(dp(16),dp(10),dp(16),dp(12));
+        if(!CloudResources.ptPassed(row))card.setAlpha(0.74f);
+        // 首行：中文副标题优先 + 右侧高对比关键指标（洗版/Free/H&R/做种/大小）
+        LinearLayout line=row();line.setGravity(Gravity.CENTER_VERTICAL);
+        TextView headline=text(CloudResources.ptHeadline(row),15,TEXT);headline.setTypeface(null,Typeface.BOLD);headline.setMaxLines(1);headline.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        line.addView(headline,new LinearLayout.LayoutParams(0,-2,1));
+        for(CloudResources.Chip kpi:CloudResources.ptKpiChips(row)){
+            TextView view=chipView(kpi.text,toneColor(kpi.tone),Color.WHITE);
+            LinearLayout.LayoutParams kb=new LinearLayout.LayoutParams(-2,dp(24));kb.leftMargin=dp(6);
+            line.addView(view,kb);
+        }
+        card.addView(line);
+        // 次行：结构化规格标签（站点/季集/分辨率/HDR/来源/编码/中字国语/制作组）
+        LinearLayout chips=row();chips.setPadding(0,dp(5),0,0);
+        for(CloudResources.Chip chip:CloudResources.chips(row)){
+            TextView view=chipView(chip.text,toneColor(chip.tone),Color.WHITE);
+            LinearLayout.LayoutParams cb=new LinearLayout.LayoutParams(-2,dp(24));cb.rightMargin=dp(6);
+            chips.addView(view,cb);
+        }
+        card.addView(chips,new LinearLayout.LayoutParams(-1,-2));
+        // 第三行：原始英文种子名或洗版命中说明
+        String secondary=CloudResources.ptSecondaryTitle(row);
+        if(!secondary.isEmpty()){
+            TextView sub=text(secondary,12,MUTED);sub.setMaxLines(1);sub.setEllipsize(android.text.TextUtils.TruncateAt.END);sub.setPadding(0,dp(4),0,0);
+            card.addView(sub,new LinearLayout.LayoutParams(-1,-2));
+        }
+        if(!CloudResources.ptPassed(row)){
+            String reject=row.source.optString("reject_reason").trim();
+            if(!reject.isEmpty()){
+                TextView rej=text("已过滤："+reject,12,Color.rgb(235,130,130));rej.setMaxLines(1);rej.setEllipsize(android.text.TextUtils.TruncateAt.END);rej.setPadding(0,dp(3),0,0);
+                card.addView(rej,new LinearLayout.LayoutParams(-1,-2));
+            }
+        }
+        card.setOnClickListener(v->confirmAcquire(row,card,item,wantedSeason,type));
+        LinearLayout.LayoutParams bounds=new LinearLayout.LayoutParams(-1,-2);bounds.topMargin=dp(8);
+        area.addView(card,bounds);
     }
     private void sharedSeasonCards(LinearLayout area,List<CloudResources.Resource> rows,JSONObject item,Integer wantedSeason,String type){
         Map<Integer,List<CloudResources.Resource>> seasons=new TreeMap<>(Comparator.nullsLast(Comparator.naturalOrder()));
@@ -736,11 +934,28 @@ public final class DiscoveryActivity extends TvActivity {
         switch(tone==null?"":tone){
             case "success":return Color.rgb(30,111,63);
             case "warning":return Color.rgb(143,101,33);
+            case "danger":return Color.rgb(176,52,52);
             case "info":return Color.rgb(38,95,155);
             default:return Color.rgb(55,71,90);
         }
     }
     private void confirmAcquire(CloudResources.Resource row,final View card,JSONObject item,Integer wantedSeason,String type){
+        if(row.provider.equals("pt")){
+            new AlertDialog.Builder(this).setTitle("确认推送 PT 下载").setMessage(CloudResources.ptConfirmMessage(row)).setPositiveButton("推送下载",(dialog,which)->{
+                status.setText("正在推送 PT 种子到下载器…");
+                async(()->{try{
+                    return api.post("/api/tv/discover/pt-resources/acquire",CloudResources.ptAcquirePayload(row,item,wantedSeason,type));
+                }catch(EtknApi.AuthException error){throw error;}catch(Exception error){return new JSONObject().put("_error",error.getMessage());}},result->{
+                    status.setText("");
+                    if(result.has("_error")){new AlertDialog.Builder(this).setTitle("PT 推送失败").setMessage(result.optString("_error")).setPositiveButton("关闭",null).show();return;}
+                    markAcquired(card,"已推送");
+                    String dl=result.optString("downloader").trim();
+                    String msg=(dl.isEmpty()?"已推送至默认下载器":"已推送至下载器「"+dl+"」")+"，下载完成后将自动整理并入库。";
+                    new AlertDialog.Builder(this).setTitle("PT 下载任务已提交").setMessage(msg).setPositiveButton("刷新入库状态",(dialog2,which2)->libraryMatches()).setNegativeButton("关闭",null).show();
+                });
+            }).setNegativeButton("取消",null).show();
+            return;
+        }
         String label=CloudResources.label(row,row.source.optInt("_version_index",1)-1);
         new AlertDialog.Builder(this).setTitle("确认获取此版本").setMessage(label+"\n\n将按 ETKN 配置转存或获取并入库；可能消耗服务端资源积分。").setPositiveButton("确认获取",(dialog,which)->{
             status.setText("正在提交获取任务…");
@@ -756,17 +971,17 @@ public final class DiscoveryActivity extends TvActivity {
                 if(result.has("_error")){new AlertDialog.Builder(this).setTitle("获取提交失败").setMessage(result.optString("_error")).setPositiveButton("关闭",null).show();return;}
                 long runId=result.optLong("workflow_run_id",0);
                 AcquireTracker.track(this,runId,EtknApi.title(item));
-                markAcquired(card);
+                markAcquired(card,"已提交");
                 new AlertDialog.Builder(this).setTitle("获取任务已提交").setMessage((runId>0?"任务 #"+runId+" 已创建，":"获取任务已创建，")+"入库完成后会提醒已入库、洗版成功或"+("tv".equals(type)?"已更新":"新增版本")+"；获取失败也会收到通知。").setPositiveButton("刷新入库状态",(dialog2,which2)->libraryMatches()).setNegativeButton("关闭",null).show();
             });
         }).setNegativeButton("取消",null).show();
     }
-    private void markAcquired(View card){
+    private void markAcquired(View card,String label){
         if(!(card instanceof LinearLayout))return;
         LinearLayout layout=(LinearLayout)card;
         if(layout.getChildCount()<2||!(layout.getChildAt(1) instanceof LinearLayout))return;
         LinearLayout chips=(LinearLayout)layout.getChildAt(1);
-        TextView mark=chipView("已提交",Color.rgb(30,111,63),Color.WHITE);
+        TextView mark=chipView(label,Color.rgb(30,111,63),Color.WHITE);
         LinearLayout.LayoutParams bounds=new LinearLayout.LayoutParams(-2,dp(24));bounds.leftMargin=dp(6);
         chips.addView(mark,bounds);
     }

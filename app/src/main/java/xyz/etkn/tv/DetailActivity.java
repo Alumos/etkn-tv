@@ -206,7 +206,7 @@ public final class DetailActivity extends TvActivity {
         playedButton=actionButton("played","标记已播放",this::togglePlayed);actions.addView(playedButton);refreshStateButtons();
         refreshButton=actionButton("refresh","刷新元数据",this::confirmRefresh);deleteButton=actionButton("delete","删除",this::confirmDelete);
         refreshButton.setVisibility(View.GONE);deleteButton.setVisibility(View.GONE);actions.addView(refreshButton);actions.addView(deleteButton);
-        cloudButton=actionButton("search","搜索云资源",this::searchCloudResources);cloudButton.setVisibility(View.GONE);actions.addView(cloudButton);updateDiscoveryPermission();
+        cloudButton=actionButton("search","资源搜索",this::searchCloudResources);cloudButton.setVisibility(View.GONE);actions.addView(cloudButton);updateDiscoveryPermission();
         HorizontalScrollView actionScroll=new FocusScroll.Row(this);actionScroll.setHorizontalScrollBarEnabled(false);actionScroll.addView(actions);detailCopy.addView(actionScroll);
         if(item.optString("Id").startsWith("item-"))async(()->api.get("/api/tv/Users/Me"),user->{
             JSONObject policy=user.optJSONObject("Policy"),permissions=user.optJSONObject("TvPermissions");
@@ -425,7 +425,7 @@ public final class DetailActivity extends TvActivity {
         cloudSearching=true;String type=item.optString("Type");int season=type.equals("Season")?item.optInt("IndexNumber",-1):type.equals("Episode")?item.optInt("ParentIndexNumber",-1):-1;
         async(()->{try{
             JSONObject root=item;if(type.equals("Season")||type.equals("Episode")){String series=item.optString("SeriesId");if(series.isEmpty())throw new Exception("当前媒体缺少剧集身份");root=api.get(api.userPath()+"/Items/"+EtknApi.encode(series));}
-            JSONObject providers=root.optJSONObject("ProviderIds");String tmdb=providers==null?"":providers.optString("Tmdb");if(!tmdb.matches("[1-9][0-9]*"))throw new Exception("当前媒体缺少 TMDb 身份，无法搜索云资源");
+            JSONObject providers=root.optJSONObject("ProviderIds");String tmdb=providers==null?"":providers.optString("Tmdb");if(!tmdb.matches("[1-9][0-9]*"))throw new Exception("当前媒体缺少 TMDb 身份，无法搜索资源");
             return new JSONObject().put("id",tmdb).put("title",EtknApi.title(root)).put("media_type",root.optString("Type").equals("Movie")?"movie":"tv");
         }finally{runOnUiThread(()->cloudSearching=false);}},target->startActivity(new Intent(this,DiscoveryActivity.class).putExtra("cloudItem",target.toString()).putExtra("cloudSeason",season)));
     }

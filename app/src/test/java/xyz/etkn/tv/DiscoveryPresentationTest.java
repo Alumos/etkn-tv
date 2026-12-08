@@ -160,4 +160,90 @@ public class DiscoveryPresentationTest {
         assertEquals("AV1",CloudResources.firstValue(source,"video_codec","codec"));
         assertEquals("",CloudResources.firstValue(source,"missing"));
     }
+
+    // ---------- PT 电视端展示、筛选、排序与确认 ----------
+    private static JSONObject ptEntry(String siteKey,String siteName,String guid,String title,String subtitle,long sizeBytes,int seeders,double dlFactor,double ulFactor,boolean hr,boolean passed,String rejectReason,int washingLevel,String resolution,boolean completeSeason) throws Exception {
+        JSONObject item=new JSONObject()
+            .put("site_key",siteKey).put("site_name",siteName).put("guid",guid)
+            .put("title",title).put("subtitle",subtitle)
+            .put("download_url","https://pt.example/dl/"+guid)
+            .put("size_bytes",sizeBytes).put("seeders",seeders).put("leechers",2)
+            .put("download_factor",dlFactor).put("upload_factor",ulFactor).put("hit_and_run",hr);
+        JSONObject meta=new JSONObject()
+            .put("resolution",resolution).put("source","REMUX").put("dynamic_range","杜比视界")
+            .put("video_codec","HEVC").put("audio_codec","TrueHD Atmos")
+            .put("has_chinese_sub",true).put("has_chinese_audio",true)
+            .put("season",1).put("is_complete_season",completeSeason)
+            .put("release_group","FraMeSToR");
+        return new JSONObject()
+            .put("item",item).put("meta",meta).put("passed",passed)
+            .put("reject_reason",rejectReason).put("washing_level",washingLevel)
+            .put("washing_label",washingLevel>0?"4K 杜比视界 REMUX":"");
+    }
+
+    @Test public void ptParseHeadlineKpisChipsAndConfirmMessage() throws Exception {
+        JSONObject payload=new JSONObject().put("enabled",true).put("results",new JSONArray()
+            .put(ptEntry("mteam","馒头","101","Dune.2021.2160p.REMUX-FraMeSToR","沙丘 / 4K 杜比视界 国英双语 特效中字",64_424_509_440L,42,0.0,2.0,true,true,"",1,"2160p",true)));
+        List<CloudResources.Resource> rows=CloudResources.parse("pt",payload,1);
+        assertEquals(1,rows.size());
+        CloudResources.Resource row=rows.get(0);
+
+        assertEquals("沙丘 / 4K 杜比视界 国英双语 特效中字",CloudResources.ptHeadline(row));
+        assertEquals("Dune.2021.2160p.REMUX-FraMeSToR",CloudResources.ptSecondaryTitle(row));
+        assertEquals("2X Free",CloudResources.ptPromoLabel(row));
+        assertEquals("S01 全季",CloudResources.ptEpisodeLabel(row));
+        assertEquals("4K",CloudResources.ptResolutionBucket(row));
+
+        List<String> kpis=new java.util.ArrayList<>();
+        for(CloudResources.Chip c:CloudResources.ptKpiChips(row))kpis.add(c.text);
+        assertTrue(kpis.contains("洗版 P1"));
+        assertTrue(kpis.contains("2X Free"));
+        assertTrue(kpis.contains("H&R"));
+        assertTrue(kpis.contains("↑42"));
+        assertTrue(kpis.contains("60.00 GB"));
+
+        List<String> specLabels=new java.util.ArrayList<>();
+        for(CloudResources.Chip c:CloudResources.chips(row))specLabels.add(c.text);
+        assertTrue(specLabels.contains("馒头"));
+        assertTrue(specLabels.contains("S01 全季"));
+        assertTrue(specLabels.contains("2160p"));
+        assertTrue(specLabels.contains("杜比视界"));
+        assertTrue(specLabels.contains("REMUX"));
+        assertTrue(specLabels.contains("国语"));
+
+        String confirm=CloudResources.ptConfirmMessage(row);
+        assertTrue(confirm.contains("沙丘 / 4K 杜比视界 国英双语 特效中字"));
+        assertTrue(confirm.contains("Dune.2021.2160p.REMUX-FraMeSToR"));
+        assertTrue(confirm.contains("H&R"));
+        assertTrue(confirm.contains("2X Free"));
+
+        JSONObject acquire=CloudResources.ptAcquirePayload(row,new JSONObject().put("id","438631").put("title","沙丘"),1,"tv");
+        assertEquals("mteam",acquire.getString("site_key"));
+        assertEquals("101",acquire.getString("guid"));
+        assertEquals("438631",acquire.getString("tmdb_id"));
+        assertEquals(1,acquire.getInt("season"));
+    }
+
+    @Test public void ptFilterAndSortSupportTvQuickControls() throws Exception {
+        JSONObject payload=new JSONObject().put("enabled",true).put("results",new JSONArray()
+            .put(ptEntry("mteam","馒头","1","Show.S01.2160p","第一季 4K 免费全季",40_000_000_000L,15,0.0,1.0,false,true,"",1,"2160p",true))
+            .put(ptEntry("hdsky","天空","2","Show.S01E01.1080p","第一集 1080p 高种",4_000_000_000L,99,1.0,1.0,false,true,"",2,"1080p",false))
+            .put(ptEntry("hdsky","天空","3","Show.S01.2160p.HR","被过滤种子",30_000_000_000L,0,0.0,1.0,true,false,"做种数不足",0,"2160p",true)));
+        List<CloudResources.Resource> all=CloudResources.parse("pt",payload,1);
+
+        List<CloudResources.Resource> defaultPassed=CloudResources.sortPT(CloudResources.filterPT(all,"","",false,false,false),"recommended");
+        assertEquals(2,defaultPassed.size());
+        assertEquals("1",defaultPassed.get(0).source.getString("guid"));
+
+        List<CloudResources.Resource> bySeeders=CloudResources.sortPT(defaultPassed,"seeders");
+        assertEquals("2",bySeeders.get(0).source.getString("guid"));
+
+        List<CloudResources.Resource> only4kFreeComplete=CloudResources.filterPT(all,"","4K",true,true,false);
+        assertEquals(1,only4kFreeComplete.size());
+        assertEquals("1",only4kFreeComplete.get(0).source.getString("guid"));
+
+        List<CloudResources.Resource> hdskyWithRejected=CloudResources.filterPT(all,"hdsky","",false,false,true);
+        assertEquals(2,hdskyWithRejected.size());
+        assertEquals(2,CloudResources.ptSiteCounts(all,false).size());
+    }
 }

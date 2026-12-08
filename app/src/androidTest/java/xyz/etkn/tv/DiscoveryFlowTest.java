@@ -106,10 +106,11 @@ public class DiscoveryFlowTest {
             if(pass==0)capture("cloud-results");
             onMain(()->{
                 assertEquals(3,activity.content.getChildCount());
-                LinearLayout results=(LinearLayout)field("cloudResults");assertEquals(3,results.getChildCount());
+                LinearLayout results=(LinearLayout)field("cloudResults");assertEquals(4,results.getChildCount());
                 assertEquals(3,((ViewGroup)results.getChildAt(0)).getChildCount());
                 assertEquals(2,((ViewGroup)results.getChildAt(1)).getChildCount());
                 assertEquals(2,((ViewGroup)results.getChildAt(2)).getChildCount());
+                assertEquals(2,((ViewGroup)results.getChildAt(3)).getChildCount());
                 assertEquals(activity.dp(32),activity.screenScroll.getPaddingLeft());
                 assertEquals(activity.dp(32),activity.screenScroll.getPaddingRight());
                 assertEquals(activity.dp(24),activity.screenScroll.getPaddingTop());
@@ -124,7 +125,7 @@ public class DiscoveryFlowTest {
                 assertEquals(0,activity.content.getPaddingTop());
             });
         }
-        assertEquals(9,server.cloudRequests);
+        assertEquals(12,server.cloudRequests);
     }
     @Test public void cloudSourceFiltersKeepWholeSeriesIdentityWithoutSearchInput()throws Exception{
         onMain(()->{invoke("enterDetail",new Class<?>[]{JSONObject.class},server.item("tv"));invoke("enterCloud",new Class<?>[0]);});
@@ -132,14 +133,16 @@ public class DiscoveryFlowTest {
         onMain(()->{
             ((Map<String,Button>)field("cloudSourceButtons")).get("re0").performClick();
             Map<String,LinearLayout> areas=(Map<String,LinearLayout>)field("cloudAreas");
-            assertEquals(View.VISIBLE,areas.get("re0").getVisibility());assertEquals(View.GONE,areas.get("shared_pool").getVisibility());assertEquals(View.GONE,areas.get("channel").getVisibility());
-            assertEquals("来源筛选使用已加载结果",3,server.cloudRequests);
+            assertEquals(View.VISIBLE,areas.get("re0").getVisibility());assertEquals(View.GONE,areas.get("shared_pool").getVisibility());assertEquals(View.GONE,areas.get("channel").getVisibility());assertEquals(View.GONE,areas.get("pt").getVisibility());
+            assertEquals("来源筛选使用已加载结果",4,server.cloudRequests);
             assertFalse("资源页不再提供难以遥控输入的重搜框",containsInput(activity.content));
             assertFalse(viewText(activity.content).contains("重新搜索"));
+            ((Map<String,Button>)field("cloudSourceButtons")).get("pt").performClick();
+            assertEquals(View.VISIBLE,areas.get("pt").getVisibility());assertEquals(View.GONE,areas.get("re0").getVisibility());
             ((Map<String,Button>)field("cloudSourceButtons")).get("all").performClick();
-            assertEquals(View.VISIBLE,areas.get("shared_pool").getVisibility());assertEquals(View.VISIBLE,areas.get("channel").getVisibility());
+            assertEquals(View.VISIBLE,areas.get("shared_pool").getVisibility());assertEquals(View.VISIBLE,areas.get("channel").getVisibility());assertEquals(View.VISIBLE,areas.get("pt").getVisibility());
         });
-        assertEquals(3,server.cloudRequests);
+        assertEquals(4,server.cloudRequests);
         assertEquals("all",field("cloudSource"));
         for(String path:server.cloudPaths){
             assertTrue(path.contains("tmdb_id=10"));assertFalse(path.contains("&season="));assertFalse(path.contains("&season_number="));
@@ -422,6 +425,12 @@ public class DiscoveryFlowTest {
                 synchronized(this){cloudRequests++;cloudPaths.add(path);}
                 JSONArray resources=new JSONArray();
                 JSONObject resource=new JSONObject().put("title","合成资源").put("resolution","1080p").put("video_codec","H265").put("size",1024000000).put("tag_labels",new JSONArray().put("一致版"));
+                if(path.contains("pt-resources")){
+                    JSONObject item=new JSONObject().put("site_key","mteam").put("site_name","馒头").put("guid","pt-1").put("title","Synthetic.2026.2160p.REMUX").put("subtitle","探索合成影片 4K 杜比视界").put("download_url","https://pt.example/1.torrent").put("size_bytes",21474836480L).put("seeders",25).put("leechers",3).put("download_factor",0.0).put("upload_factor",2.0);
+                    JSONObject meta=new JSONObject().put("resolution","2160p").put("source","REMUX").put("dynamic_range","杜比视界").put("has_chinese_sub",true);
+                    JSONObject entry=new JSONObject().put("item",item).put("meta",meta).put("passed",true).put("washing_level",1);
+                    return new JSONObject().put("enabled",true).put("results",new JSONArray().put(entry));
+                }
                 if(path.contains("shared-resources")){
                     if(seasonalShared){
                         for(int number:new int[]{10,2,0,1,-1}){
